@@ -4,6 +4,12 @@ import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.graphics.Bitmap;
 import android.graphics.Typeface;
+import android.content.res.ColorStateList;
+import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.text.StaticLayout;
 import android.text.TextPaint;
 import android.text.TextUtils;
@@ -37,6 +43,7 @@ import com.liskovsoft.smartyoutubetv2.common.app.views.AppDialogView;
 import com.liskovsoft.smartyoutubetv2.common.utils.QrCodeEncoder;
 import com.liskovsoft.smartyoutubetv2.tv.R;
 import com.liskovsoft.smartyoutubetv2.tv.ui.modern.common.ModernColorScheme;
+import com.liskovsoft.smartyoutubetv2.tv.ui.modern.common.ModernRtl;
 import com.liskovsoft.smartyoutubetv2.tv.ui.modern.common.ModernSearchColumns;
 import com.liskovsoft.smartyoutubetv2.tv.ui.modern.common.ModernText;
 import com.liskovsoft.smartyoutubetv2.tv.ui.modern.common.ModernTheme;
@@ -104,6 +111,7 @@ public class ModernDialogPageView extends FrameLayout implements AppDialogView {
     private final View mPreview;
     private final ImageView mPreviewQrCode;
     private final TextView mPreviewCaption;
+    private final View mDivider;
     /**
      * A long text's page: its text, scrolled with Up and Down, in place of the rows
      */
@@ -116,12 +124,20 @@ public class ModernDialogPageView extends FrameLayout implements AppDialogView {
     private final Map<OptionCategory, List<OptionItem>> mReorderItems = new HashMap<>();
     private OptionItem mReorderPicked;
     /**
+     * The color scheme tiles: in a row of the list of options (see #isSwatchList)
+     */
+    private static final int SWATCH_COLUMNS = 5;
+    private static final int VIEW_TYPE_ROW = 0;
+    private static final int VIEW_TYPE_SWATCH = 1;
+    /**
      * The search bar of the settings screens, under the title (see SettingsSearchBar): while the page is on the window
      */
     private SettingsSearchBar mSearchBar;
     private boolean mIsTransparent;
     private boolean mIsOverlay;
     private boolean mIsPaused;
+    private boolean mIsSwatchPreviewed;
+    private boolean mPreviewLight;
     private int mId;
 
     /**
@@ -241,6 +257,10 @@ public class ModernDialogPageView extends FrameLayout implements AppDialogView {
          */
         boolean note;
         /**
+         * A color scheme shown as a tile of its colors (OptionItem#getSwatchId), -1: a row
+         */
+        int swatchId = -1;
+        /**
          * A heading of the rows under it (see OptionItem#isLabel): a note, in bold
          */
         boolean label;
@@ -266,8 +286,8 @@ public class ModernDialogPageView extends FrameLayout implements AppDialogView {
         mActivity = activity;
         mRequestedPath = requestedPath;
         mPresenter = AppDialogPresenter.instance(activity);
-        // As the screens behind it: the classic background of the scheme in the hybrid skin (see ThemeOverlay.Modern.Hybrid)
-        setBackgroundColor(ModernColorScheme.shelfBackground(activity));
+        mPreviewLight = ModernColorScheme.isLight(activity);
+        applyPageBackground();
         LayoutInflater.from(activity).inflate(R.layout.modern_dialog_page, this, true);
 
         mTitle = findViewById(R.id.modern_dialog_page_title);
@@ -277,6 +297,7 @@ public class ModernDialogPageView extends FrameLayout implements AppDialogView {
         mMenuPreviewTitle = findViewById(R.id.modern_settings_preview_title);
         mMenuPreviewDescription = findViewById(R.id.modern_settings_preview_description);
         mOptions = findViewById(R.id.modern_dialog_page_options);
+        mDivider = findViewById(R.id.modern_dialog_page_divider);
         mPreview = findViewById(R.id.modern_dialog_page_preview);
         mPreviewQrCode = findViewById(R.id.modern_dialog_page_preview_qr_code);
         mPreviewCaption = findViewById(R.id.modern_dialog_page_preview_caption);
@@ -723,6 +744,7 @@ public class ModernDialogPageView extends FrameLayout implements AppDialogView {
      */
     @Override
     public void goBack() {
+        endSwatchPreview();
         while (!mPages.isEmpty() && top().isOwn) {
             mPages.remove(mPages.size() - 1);
         }
@@ -817,6 +839,7 @@ public class ModernDialogPageView extends FrameLayout implements AppDialogView {
         }
 
         if (event.getAction() == KeyEvent.ACTION_DOWN) {
+            endSwatchPreview();
             mPages.remove(mPages.size() - 1);
             render();
         }
@@ -843,6 +866,13 @@ public class ModernDialogPageView extends FrameLayout implements AppDialogView {
         page.isMenus = isMenus(rows);
         mMenusAdapter.setRows(page.isMenus ? rows : Collections.emptyList());
         mMenuPreview.setVisibility(page.isMenus ? View.VISIBLE : View.GONE);
+        boolean swatchList = !page.isMenus && page.list != null && isSwatchList(page.list);
+        mOptions.setNumColumns(swatchList ? SWATCH_COLUMNS : 1);
+        mOptions.setHorizontalSpacing(swatchList ? getResources().getDimensionPixelSize(R.dimen.modern_swatch_gap) : 0);
+        mOptions.setVerticalSpacing(getResources().getDimensionPixelSize(swatchList ? R.dimen.modern_swatch_gap : R.dimen.modern_dialog_page_row_gap));
+        if (!swatchList) {
+            endSwatchPreview();
+        }
         mOptionsAdapter.setRows(page.isMenus ? Collections.emptyList() : rows);
         showQrCode(page);
 
@@ -1082,6 +1112,7 @@ public class ModernDialogPageView extends FrameLayout implements AppDialogView {
                     row.indicator = item == radioSelected(category) ? R.drawable.modern_ic_check : 0;
                     row.checked = item == radioSelected(category);
                     row.role = ModernOptionRow.ROLE_RADIO;
+                    row.swatchId = item.getSwatchId();
                     row.onClick = () -> {
                         mRadioSelection.put(category, item);
                         item.onSelect(true);
@@ -1363,6 +1394,99 @@ public class ModernDialogPageView extends FrameLayout implements AppDialogView {
         return position;
     }
 
+    /**
+     * A radio list of color schemes (each with its swatch, see MainUISettingsPresenter): shown as tiles
+     */
+    private static boolean isSwatchList(OptionCategory category) {
+        if (category.type != OptionCategory.TYPE_RADIO_LIST || category.options == null || category.options.isEmpty()) {
+            return false;
+        }
+
+        for (OptionItem item : category.options) {
+            if (item.getSwatchId() == -1) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Behind the page: the color scheme's gradient or the hybrid shelf background
+     */
+    private void applyPageBackground() {
+        Drawable gradient = ModernColorScheme.backgroundDrawable(mActivity);
+        if (gradient != null) {
+            setBackground(gradient);
+        } else {
+            // As the screens behind it: the classic background of the scheme in the hybrid skin (see ThemeOverlay.Modern.Hybrid)
+            setBackgroundColor(ModernColorScheme.shelfBackground(mActivity));
+        }
+    }
+
+    /**
+     * The focused tile's scheme behind the page and its name in the title, until the tiles are left
+     */
+    private void previewSwatch(Row row) {
+        mIsSwatchPreviewed = true;
+        setBackground(ModernColorScheme.backgroundDrawable(mActivity, row.swatchId));
+        mTitle.setText(row.title);
+        mTitle.setTextSize(TypedValue.COMPLEX_UNIT_PX, mTitleSize);
+        applyTone(ModernColorScheme.isLight(mActivity, row.swatchId));
+    }
+
+    private void endSwatchPreview() {
+        if (!mIsSwatchPreviewed) {
+            return;
+        }
+
+        mIsSwatchPreviewed = false;
+        applyPageBackground();
+        applyTone(ModernColorScheme.isLight(mActivity));
+
+        Page page = top();
+        if (page != null) {
+            mTitle.setText(TextUtils.join(TITLE_SEPARATOR, titleSections()));
+            fitTitle();
+        }
+    }
+
+    /**
+     * Switches page chrome and visible rows between dark and light palettes while previewing color-scheme swatches.
+     */
+    private void applyTone(boolean light) {
+        if (mPreviewLight == light) {
+            return;
+        }
+
+        mPreviewLight = light;
+        int primary = ContextCompat.getColor(mActivity, light ? R.color.modern_on_light : R.color.modern_text_primary);
+        int secondary = ContextCompat.getColor(mActivity, light ? R.color.modern_text_secondary_light : R.color.modern_text_secondary);
+        int surface10 = ContextCompat.getColor(mActivity, light ? R.color.modern_black_10 : R.color.modern_white_10);
+
+        mTitle.setTextColor(primary);
+        mMenuPreviewTitle.setTextColor(primary);
+        mMenuPreviewDescription.setTextColor(secondary);
+        mTextContent.setTextColor(primary);
+        mPreviewCaption.setTextColor(secondary);
+        mDivider.setBackgroundColor(surface10);
+
+        applyToneToGrid(mMenus, light);
+        applyToneToGrid(mOptions, light);
+    }
+
+    private void applyToneToGrid(VerticalGridView grid, boolean light) {
+        for (int i = 0; i < grid.getChildCount(); i++) {
+            RecyclerView.ViewHolder holder = grid.getChildViewHolder(grid.getChildAt(i));
+            if (holder instanceof RowHolder) {
+                ((RowHolder) holder).applyTone(light);
+            } else if (holder instanceof SwatchHolder) {
+                SwatchHolder swatch = (SwatchHolder) holder;
+                swatch.updateRing(swatch.itemView.hasFocus(), swatch.mChecked);
+            }
+        }
+    }
+
     private static boolean hasOptionsList(OptionCategory category) {
         return category.type == OptionCategory.TYPE_RADIO_LIST
                 || category.type == OptionCategory.TYPE_CHECKBOX_LIST
@@ -1446,7 +1570,7 @@ public class ModernDialogPageView extends FrameLayout implements AppDialogView {
 
     // Rows
 
-    private final class RowAdapter extends RecyclerView.Adapter<RowHolder> {
+    private final class RowAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         private final List<Row> mRows = new ArrayList<>();
         /**
          * Its rows are a settings screen's cards (modern_settings_row): a page's menus only
@@ -1477,16 +1601,29 @@ public class ModernDialogPageView extends FrameLayout implements AppDialogView {
             return position >= 0 && position < mRows.size() ? mRows.get(position) : null;
         }
 
+        @Override
+        public int getItemViewType(int position) {
+            return mRows.get(position).swatchId != -1 ? VIEW_TYPE_SWATCH : VIEW_TYPE_ROW;
+        }
+
         @NonNull
         @Override
-        public RowHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
+        public RecyclerView.ViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
+            if (!mIsCard && viewType == VIEW_TYPE_SWATCH) {
+                return new SwatchHolder(new FrameLayout(parent.getContext()), this);
+            }
+
             int layout = mIsCard ? R.layout.modern_settings_row : R.layout.modern_dialog_page_row;
             return new RowHolder(LayoutInflater.from(parent.getContext()).inflate(layout, parent, false), this);
         }
 
         @Override
-        public void onBindViewHolder(@NonNull RowHolder holder, int position) {
-            holder.bind(mRows.get(position));
+        public void onBindViewHolder(@NonNull RecyclerView.ViewHolder holder, int position) {
+            if (holder instanceof SwatchHolder) {
+                ((SwatchHolder) holder).bind(mRows.get(position));
+            } else {
+                ((RowHolder) holder).bind(mRows.get(position));
+            }
         }
 
         @Override
@@ -1613,6 +1750,157 @@ public class ModernDialogPageView extends FrameLayout implements AppDialogView {
             boolean hasIcon = !isSwitch && !isCheckBox && row.indicator != 0;
             mIndicator.setImageResource(hasIcon ? row.indicator : 0);
             mIndicator.setVisibility(hasIcon ? View.VISIBLE : View.INVISIBLE);
+            applyTone(mPreviewLight);
+        }
+
+        void applyTone(boolean light) {
+            int primary = ContextCompat.getColor(mActivity, light ? R.color.modern_on_light : R.color.modern_text_primary);
+            int pill = ContextCompat.getColor(mActivity, light ? R.color.modern_on_light : R.color.modern_rail_selected_pill);
+            int onPill = ContextCompat.getColor(mActivity, light ? R.color.modern_text_primary : R.color.modern_on_light);
+            int summaryFocused = ContextCompat.getColor(mActivity, light ? R.color.modern_text_secondary_on_dark_pill : R.color.modern_text_on_light_secondary);
+            int summaryUnfocused = ContextCompat.getColor(mActivity, light ? R.color.modern_icon_inactive_light : R.color.modern_icon_inactive);
+            int surface10 = ContextCompat.getColor(mActivity, light ? R.color.modern_black_10 : R.color.modern_white_10);
+            float radius = getResources().getDimension(R.dimen.modern_rail_item_radius);
+
+            StateListDrawable bg = new StateListDrawable();
+            bg.addState(new int[] {android.R.attr.state_focused}, roundedRect(pill, radius));
+            bg.addState(new int[] {android.R.attr.state_activated}, roundedRect(surface10, radius));
+            bg.addState(new int[] {}, new ColorDrawable(Color.TRANSPARENT));
+            itemView.setBackground(bg);
+
+            ColorStateList pillText = new ColorStateList(
+                    new int[][] {new int[] {android.R.attr.state_focused}, new int[] {}},
+                    new int[] {onPill, primary});
+            mTitle.setTextColor(pillText);
+            if (mIndicator != null) {
+                ImageViewCompat.setImageTintList(mIndicator, pillText);
+            }
+            if (mSummary != null) {
+                mSummary.setTextColor(new ColorStateList(
+                        new int[][] {new int[] {android.R.attr.state_focused}, new int[] {}},
+                        new int[] {summaryFocused, summaryUnfocused}));
+            }
+            if (mSeparator != null) {
+                mSeparator.setBackgroundColor(surface10);
+            }
+        }
+
+        private GradientDrawable roundedRect(int color, float radius) {
+            GradientDrawable d = new GradientDrawable();
+            d.setShape(GradientDrawable.RECTANGLE);
+            d.setColor(color);
+            d.setCornerRadius(radius);
+            return d;
+        }
+    }
+
+    /**
+     * A color scheme's tile (see #isSwatchList): its colors with round corners, a ring in the accent of the scheme picked and
+     * a check on it, white and larger while focused. Its scheme is behind the page while it's focused.
+     */
+    private final class SwatchHolder extends RecyclerView.ViewHolder {
+        private final ImageView mCheck;
+        private final View mRing;
+        private int mBoundSwatchId = -1;
+        private boolean mChecked;
+
+        SwatchHolder(FrameLayout view, RowAdapter adapter) {
+            super(view);
+            int columnsWidth = getResources().getDimensionPixelSize(R.dimen.modern_dialog_page_options_width);
+            int gap = getResources().getDimensionPixelSize(R.dimen.modern_swatch_gap);
+            int size = (columnsWidth - gap * (SWATCH_COLUMNS - 1)) / SWATCH_COLUMNS;
+            view.setLayoutParams(new RecyclerView.LayoutParams(size, size));
+            view.setFocusable(true);
+            view.setFocusableInTouchMode(true);
+            view.setClipToPadding(false);
+
+            mRing = new View(view.getContext());
+            view.addView(mRing, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+            int badge = getResources().getDimensionPixelSize(R.dimen.modern_swatch_check_size);
+            mCheck = new ImageView(view.getContext());
+            mCheck.setImageResource(R.drawable.modern_ic_check);
+            ImageViewCompat.setImageTintList(mCheck, ColorStateList.valueOf(Color.WHITE));
+            int padding = badge / 6;
+            mCheck.setPadding(padding, padding, padding, padding);
+            GradientDrawable circle = new GradientDrawable();
+            circle.setShape(GradientDrawable.OVAL);
+            circle.setColor(ModernColorScheme.accent(mActivity));
+            mCheck.setBackground(circle);
+            FrameLayout.LayoutParams checkParams = new FrameLayout.LayoutParams(badge, badge, Gravity.TOP | Gravity.END);
+            int offset = -badge / 4;
+            checkParams.topMargin = offset;
+            checkParams.setMarginEnd(offset);
+            view.addView(mCheck, checkParams);
+
+            view.setOnClickListener(v -> {
+                Row row = adapter.getRow(getAdapterPosition());
+                if (row != null && row.onClick != null) {
+                    row.onClick.run();
+                }
+            });
+
+            view.setOnFocusChangeListener((v, hasFocus) -> {
+                float scale = hasFocus ? 1.08f : 1f;
+                v.animate().scaleX(scale).scaleY(scale).setDuration(120).start();
+                updateRing(hasFocus, mChecked);
+
+                Row row = adapter.getRow(getAdapterPosition());
+                if (hasFocus && row != null) {
+                    previewSwatch(row);
+                }
+            });
+
+            view.setOnKeyListener((v, keyCode, event) -> {
+                int position = getAdapterPosition();
+                int column = position % SWATCH_COLUMNS;
+
+                if (keyCode == KeyEvent.KEYCODE_DPAD_UP && position < SWATCH_COLUMNS) {
+                    if (mSearchBar != null && mSearchBar.onGridKey(event, true)) {
+                        endSwatchPreview();
+                        return true;
+                    }
+                    return false;
+                }
+
+                if (keyCode == ModernRtl.startKey(v) && column == 0) {
+                    return true;
+                }
+
+                return keyCode == ModernRtl.endKey(v) && (column == SWATCH_COLUMNS - 1 || position == adapter.getItemCount() - 1);
+            });
+        }
+
+        void bind(Row row) {
+            mChecked = Boolean.TRUE.equals(row.checked);
+            float radius = getResources().getDimension(R.dimen.modern_swatch_radius);
+
+            if (row.swatchId != mBoundSwatchId) {
+                mBoundSwatchId = row.swatchId;
+                itemView.setBackground(ModernColorScheme.swatch(mActivity, row.swatchId, radius));
+            }
+
+            itemView.setContentDescription(row.title);
+            mCheck.setVisibility(mChecked ? View.VISIBLE : View.GONE);
+            updateRing(itemView.hasFocus(), mChecked);
+        }
+
+        /**
+         * White while focused, the accent around the scheme picked, none otherwise
+         */
+        private void updateRing(boolean focused, boolean checked) {
+            if (!focused && !checked) {
+                mRing.setBackground(null);
+                return;
+            }
+
+            GradientDrawable ring = new GradientDrawable();
+            ring.setCornerRadius(getResources().getDimension(R.dimen.modern_swatch_radius));
+            ring.setColor(Color.TRANSPARENT);
+            ring.setStroke(getResources().getDimensionPixelSize(R.dimen.modern_focus_ring_width),
+                    focused ? ContextCompat.getColor(mActivity, mPreviewLight ? R.color.modern_on_light : R.color.modern_rail_selected_pill)
+                            : ModernColorScheme.accent(mActivity));
+            mRing.setBackground(ring);
         }
     }
 }

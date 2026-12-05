@@ -317,6 +317,7 @@ public final class SyncedSettings {
         add("ui.menuOrderSidebar", 30, Type.RAW, "Sidebar menu order");
         add("ui.addToPlaylistSorting", 34, Type.INT, "Add/Remove from playlist sorting");
         add("ui.playlistsSorting", 35, Type.INT, "Playlists sorting");
+        add("ui.customTheme", 36, Type.RAW, "Custom theme");
 
         section("SponsorBlock", SponsorBlockData.SPONSOR_BLOCK_DATA, true);
         add("sponsorBlock.enabled", 0, Type.BOOL, "SponsorBlock");
