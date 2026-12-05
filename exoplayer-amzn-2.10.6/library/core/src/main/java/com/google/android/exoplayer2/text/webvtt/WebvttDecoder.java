@@ -15,6 +15,8 @@
  */
 package com.google.android.exoplayer2.text.webvtt;
 
+import android.text.Html;
+import android.text.Spanned;
 import android.text.TextUtils;
 import com.google.android.exoplayer2.ParserException;
 import com.google.android.exoplayer2.text.SimpleSubtitleDecoder;
@@ -22,7 +24,9 @@ import com.google.android.exoplayer2.text.SubtitleDecoderException;
 import com.google.android.exoplayer2.util.ParsableByteArray;
 import com.google.android.exoplayer2.util.Util;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
@@ -79,6 +83,7 @@ public final class WebvttDecoder extends SimpleSubtitleDecoder {
 
     int event;
     ArrayList<WebvttCue> subtitles = new ArrayList<>();
+    Set<String> addedCues = new HashSet<>();
     while ((event = getNextEvent(parsableWebvttData)) != EVENT_END_OF_FILE) {
       if (event == EVENT_COMMENT) {
         skipComment(parsableWebvttData);
@@ -90,7 +95,12 @@ public final class WebvttDecoder extends SimpleSubtitleDecoder {
         definedStyles.addAll(cssParser.parseBlock(parsableWebvttData));
       } else if (event == EVENT_CUE) {
         if (cueParser.parseCue(parsableWebvttData, webvttCueBuilder, definedStyles)) {
-          subtitles.add(webvttCueBuilder.build());
+          WebvttCue cue = webvttCueBuilder.build();
+          // MOD: skip exact duplicates. Styled YouTube captions (srv3/ytt) stack two identical copies of every cue, one per edge
+          // effect (shadow and glow), which would show one under the other (see StyledCaptions#place).
+          if (addedCues.add(getCueKey(cue))) {
+            subtitles.add(cue);
+          }
           webvttCueBuilder.reset();
         }
       }
@@ -153,4 +163,10 @@ public final class WebvttDecoder extends SimpleSubtitleDecoder {
     while (!TextUtils.isEmpty(parsableWebvttData.readLine())) {}
   }
 
+  private static String getCueKey(WebvttCue cue) {
+    return cue.startTime + "|" + cue.endTime + "|" + cue.textAlignment
+        + "|" + cue.line + "|" + cue.lineType + "|" + cue.lineAnchor
+        + "|" + cue.position + "|" + cue.positionAnchor + "|" + cue.size
+        + "|" + (cue.text instanceof Spanned ? Html.toHtml((Spanned) cue.text) : cue.text);
+  }
 }
