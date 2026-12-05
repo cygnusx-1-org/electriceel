@@ -466,7 +466,7 @@ public class PlaybackTransportRowPresenter extends PlaybackRowPresenter {
             mEndingTimeFormat = rootView.getContext().getString(com.liskovsoft.smartyoutubetv2.tv.R.string.player_ending_time);
             mRemainingTimeFormat = rootView.getContext().getString(com.liskovsoft.smartyoutubetv2.tv.R.string.player_remaining_time);
             mAdditionalInfo = (ViewGroup) rootView.findViewById(com.liskovsoft.smartyoutubetv2.tv.R.id.additional_info);
-            // No quality info (resolution, fps, codec) or date and time lines in the controls, in every skin
+            // Both lines start hidden: they show when their options are on (see setQualityInfo and setDateVisibility)
             mQualityInfo.setVisibility(View.GONE);
             mDateTime.setVisibility(View.GONE);
             mTimeInfo = (ViewGroup) rootView.findViewById(com.liskovsoft.smartyoutubetv2.tv.R.id.time_info);
@@ -867,17 +867,19 @@ public class PlaybackTransportRowPresenter extends PlaybackRowPresenter {
         }
 
         /**
-         * The controls show no quality info (resolution, fps, codec): the line stays hidden
+         * The quality info line (resolution, fps, codec) of the controls: shown only when the "Show quality info" option is on
          */
         void setQualityInfo(String content) {
-            mQualityInfo.setVisibility(View.GONE);
+            boolean show = mPlayerData != null && mPlayerData.isQualityInfoEnabled() && content != null && !content.isEmpty();
+            mQualityInfo.setText(show ? content : "");
+            mQualityInfo.setVisibility(show ? View.VISIBLE : View.GONE);
         }
 
         /**
-         * The controls show no date and time line: it stays hidden
+         * The clock line of the controls: shown with the controls only when the "Show clock in controls bar" option is on
          */
         void setDateVisibility(boolean isVisible) {
-            mDateTime.setVisibility(View.GONE);
+            mDateTime.setVisibility(isVisible && mPlayerData != null && mPlayerData.isClockEnabled() ? View.VISIBLE : View.GONE);
         }
 
         void setSeekPreviewTitle(String title) {
