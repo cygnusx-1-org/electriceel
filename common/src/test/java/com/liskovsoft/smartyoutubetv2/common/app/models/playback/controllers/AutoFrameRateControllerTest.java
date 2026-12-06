@@ -47,7 +47,7 @@ public class AutoFrameRateControllerTest {
     public void aModeSwitchHoldsThePlaybackUntilTheDisplayReportsIt() throws Exception {
         TestController controller = new TestController(true);
 
-        controller.onModeStart(MODE_50HZ);
+        controller.onModeStart(MODE_50HZ, false);
 
         assertEquals(Collections.singletonList(false), mPlayWhenReady);
 
@@ -60,7 +60,7 @@ public class AutoFrameRateControllerTest {
     public void theHoldEndsWhenTheDisplayNeverReportsTheSwitch() throws Exception {
         TestController controller = new TestController(true);
 
-        controller.onModeStart(MODE_50HZ);
+        controller.onModeStart(MODE_50HZ, false);
         ShadowLooper.idleMainLooper(5, TimeUnit.SECONDS);
 
         assertEquals(Arrays.asList(false, true), mPlayWhenReady);
@@ -75,12 +75,12 @@ public class AutoFrameRateControllerTest {
         TestController controller = new TestController(true);
 
         for (int i = 0; i < AutoFrameRateController.UNCONFIRMED_SWITCHES; i++) {
-            controller.onModeStart(MODE_50HZ);
+            controller.onModeStart(MODE_50HZ, false);
             ShadowLooper.idleMainLooper(5, TimeUnit.SECONDS);
         }
 
         mPlayWhenReady.clear();
-        controller.onModeStart(MODE_50HZ);
+        controller.onModeStart(MODE_50HZ, false);
         ShadowLooper.idleMainLooper(2, TimeUnit.SECONDS);
 
         assertEquals(Arrays.asList(false, true), mPlayWhenReady);
@@ -94,25 +94,59 @@ public class AutoFrameRateControllerTest {
         TestController controller = new TestController(true);
 
         for (int i = 0; i < AutoFrameRateController.UNCONFIRMED_SWITCHES; i++) {
-            controller.onModeStart(MODE_50HZ);
+            controller.onModeStart(MODE_50HZ, false);
             ShadowLooper.idleMainLooper(5, TimeUnit.SECONDS);
         }
 
-        controller.onModeStart(MODE_50HZ);
+        controller.onModeStart(MODE_50HZ, false);
         controller.onModeEnd();
         mPlayWhenReady.clear();
-        controller.onModeStart(MODE_50HZ);
+        controller.onModeStart(MODE_50HZ, false);
         ShadowLooper.idleMainLooper(2, TimeUnit.SECONDS);
 
         assertEquals(Collections.singletonList(false), mPlayWhenReady);
+    }
+
+    /**
+     * With a pause chosen by the user, a video loaded for which the display will switch doesn't play till the switch: it played up to
+     * half a second (till the AFR was applied), lost to the switch
+     */
+    @Test
+    public void thePauseChosenByTheUserStopsTheVideoAsItLoads() throws Exception {
+        getPlayerData().setAfrPauseMs(1_500);
+        TestController controller = new TestController(true);
+        controller.mIsModeSwitchComing = true;
+
+        controller.onVideoLoaded(null);
+
+        assertEquals(Collections.singletonList(false), mPlayWhenReady);
+
+        // The switch, its pause, and the video plays on
+        controller.onModeStart(MODE_50HZ, false);
+        ShadowLooper.idleMainLooper(1_500, TimeUnit.MILLISECONDS);
+
+        assertEquals(Arrays.asList(false, false, true), mPlayWhenReady);
+    }
+
+    /**
+     * Without a switch, the video isn't stopped as it loads
+     */
+    @Test
+    public void thePauseChosenByTheUserDoesntStopAVideoWithoutASwitch() throws Exception {
+        getPlayerData().setAfrPauseMs(1_500);
+        TestController controller = new TestController(true);
+
+        controller.onVideoLoaded(null);
+
+        assertEquals(Collections.emptyList(), mPlayWhenReady);
     }
 
     @Test
     public void aCanceledSwitchEndsTheHold() throws Exception {
         TestController controller = new TestController(true);
 
-        controller.onModeStart(MODE_50HZ);
-        controller.onModeCancel();
+        controller.onModeStart(MODE_50HZ, false);
+        controller.onModeCancel("it matches");
 
         assertEquals(Arrays.asList(false, true), mPlayWhenReady);
     }
@@ -121,7 +155,7 @@ public class AutoFrameRateControllerTest {
     public void aPausedVideoStaysPausedAfterTheSwitch() throws Exception {
         TestController controller = new TestController(false);
 
-        controller.onModeStart(MODE_50HZ);
+        controller.onModeStart(MODE_50HZ, false);
         controller.onModeEnd();
 
         assertEquals(Arrays.asList(false, false), mPlayWhenReady);
@@ -132,10 +166,65 @@ public class AutoFrameRateControllerTest {
         getPlayerData().setAfrPauseMs(1_000);
         TestController controller = new TestController(true);
 
-        controller.onModeStart(MODE_50HZ);
+        controller.onModeStart(MODE_50HZ, false);
         controller.onModeEnd();
 
         assertEquals(Collections.singletonList(false), mPlayWhenReady);
+    }
+
+    /**
+     * A switch Android says is seamless (e.g. HDMI QMS) is held as well: a display that doesn't make it so goes blank, and the video
+     * played on unseen
+     */
+    @Test
+    public void aSeamlessSwitchHoldsThePlayback() throws Exception {
+        TestController controller = new TestController(true);
+
+        controller.onModeStart(MODE_50HZ, true);
+        controller.onModeEnd();
+
+        assertEquals(Arrays.asList(false, true), mPlayWhenReady);
+    }
+
+    /**
+     * And paused for the pause chosen by the user
+     */
+    @Test
+    public void aSeamlessSwitchPausesThePlayback() throws Exception {
+        getPlayerData().setAfrPauseMs(1_000);
+        TestController controller = new TestController(true);
+
+        controller.onModeStart(MODE_50HZ, true);
+        ShadowLooper.idleMainLooper(5, TimeUnit.SECONDS);
+
+        assertEquals(Arrays.asList(false, true), mPlayWhenReady);
+    }
+
+    /**
+     * The end of the pause chosen by the user plays the video as it was
+     */
+    @Test
+    public void thePauseChosenByTheUserEnds() throws Exception {
+        getPlayerData().setAfrPauseMs(1_000);
+        TestController controller = new TestController(true);
+
+        controller.onModeStart(MODE_50HZ, false);
+        ShadowLooper.idleMainLooper(1, TimeUnit.SECONDS);
+
+        assertEquals(Arrays.asList(false, true), mPlayWhenReady);
+    }
+
+    /**
+     * The AFR applied again with no switch (e.g. the quality dialog closed) doesn't play a video paused by the user
+     */
+    @Test
+    public void aCancelWithoutAPauseDoesntPlayTheVideo() throws Exception {
+        getPlayerData().setAfrPauseMs(1_000);
+        TestController controller = new TestController(true);
+
+        controller.onModeCancel("it matches");
+
+        assertEquals(Collections.emptyList(), mPlayWhenReady);
     }
 
     private static PlayerData getPlayerData() {
@@ -144,6 +233,7 @@ public class AutoFrameRateControllerTest {
 
     private class TestController extends AutoFrameRateController {
         private final PlaybackView mPlayer = recordingPlayer();
+        private boolean mIsModeSwitchComing;
 
         private TestController(boolean playEnabled) throws Exception {
             setAltContext(RuntimeEnvironment.getApplication());
@@ -158,6 +248,11 @@ public class AutoFrameRateControllerTest {
         @Override
         public PlaybackView getPlayer() {
             return mPlayer;
+        }
+
+        @Override
+        boolean isModeSwitchComing() {
+            return mIsModeSwitchComing;
         }
     }
 

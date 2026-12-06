@@ -141,6 +141,17 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer {
   private int pendingOutputStreamOffsetCount;
   private @Nullable VideoFrameMetadataListener frameMetadataListener;
 
+  // MOD: the frame rate told to the display (see VideoFrameRateHint). Playback thread; the last
+  // three are read by the main one too (see getSurfaceFrameRate), e.g. for the debug overlay.
+  private boolean frameRateHintReceived;
+  private @Nullable VideoFrameRateHint frameRateHint;
+  private @Nullable Surface frameRateSurface;
+  private volatile float surfaceFrameRate;
+  private volatile int surfaceFrameRateStrategy;
+  private volatile boolean surfaceFrameRateFailed;
+  private float inputFormatFrameRate = Format.NO_VALUE;
+  private float playbackSpeed = 1f;
+
   private final Logger log = new Logger(Logger.Module.Video, TAG);
   /**
    * @param context A context.
@@ -392,6 +403,7 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer {
       pendingOutputStreamSwitchTimesUs[pendingOutputStreamOffsetCount - 1] = lastInputTimeUs;
     }
     super.onStreamChanged(formats, offsetUs);
+    updateSurfaceFrameRate();
   }
 
   @Override
@@ -490,6 +502,10 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer {
       }
     } else if (messageType == C.MSG_SET_VIDEO_FRAME_METADATA_LISTENER) {
       frameMetadataListener = (VideoFrameMetadataListener) message;
+    } else if (messageType == C.MSG_SET_VIDEO_FRAME_RATE_HINT) {
+      frameRateHintReceived = true;
+      frameRateHint = (VideoFrameRateHint) message;
+      updateSurfaceFrameRate();
     } else {
       super.handleMessage(messageType, message);
     }
@@ -540,6 +556,7 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer {
       maybeRenotifyVideoSizeChanged();
       maybeRenotifyRenderedFirstFrame();
     }
+    updateSurfaceFrameRate();
   }
 
   @Override
@@ -657,6 +674,129 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer {
     eventDispatcher.inputFormatChanged(newFormat);
     pendingPixelWidthHeightRatio = newFormat.pixelWidthHeightRatio;
     pendingRotationDegrees = newFormat.rotationDegrees;
+    inputFormatFrameRate = newFormat.frameRate;
+    updateSurfaceFrameRate();
+  }
+
+  @Override
+  protected void onRendererOperatingRateChanged(float operatingRate) {
+    playbackSpeed = operatingRate;
+    updateSurfaceFrameRate();
+  }
+
+  /**
+   * MOD: tells the display the frame rate the surface plays at, as the hint says (see {@link
+   * VideoFrameRateHint}), with {@link Surface#setFrameRate} (Android 11+). Called again on each
+   * change of what it's worked out from, it calls Android only when the result is another, or the
+   * surface is: what a new surface was told before isn't known. Nothing is told to a surface
+   * before a hint is received, so the vote another player left on it stays till then: no switch
+   * back and forth between videos. A hint of none clears it.
+   */
+  private void updateSurfaceFrameRate() {
+    if (Util.SDK_INT < 30 || !frameRateHintReceived) {
+      return;
+    }
+    Surface surface = this.surface;
+    if (surface == null || surface == dummySurface) {
+      return;
+    }
+    float frameRate = 0;
+    int strategy = VideoFrameRateHint.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS;
+    VideoFrameRateHint hint = frameRateHint;
+    if (hint != null) {
+      strategy = hint.changeFrameRateStrategy;
+      if (hint.frameRate > 0) {
+        frameRate = hint.frameRate;
+      } else {
+        float videoFrameRate = getVideoFrameRate();
+        if (videoFrameRate > 0 && playbackSpeed > 0) {
+          frameRate = videoFrameRate * playbackSpeed;
+        }
+      }
+    }
+    if (Float.isNaN(frameRate) || Float.isInfinite(frameRate) || frameRate < 0) {
+      frameRate = 0;
+    }
+    boolean isNewSurface = surface != frameRateSurface;
+    if (!isNewSurface
+        && Float.compare(frameRate, surfaceFrameRate) == 0
+        && (frameRate == 0 || strategy == surfaceFrameRateStrategy)) {
+      return;
+    }
+    frameRateSurface = surface;
+    surfaceFrameRate = frameRate;
+    surfaceFrameRateStrategy = strategy;
+    Log.d(TAG, "Surface frame rate: " + frameRate + ", strategy: " + strategy);
+    surfaceFrameRateFailed =
+        Util.SDK_INT >= 31
+            ? !setSurfaceFrameRateV31(surface, frameRate, strategy)
+            : !setSurfaceFrameRateV30(surface, frameRate);
+  }
+
+  /**
+   * MOD: the frame rate last told to the display with {@link Surface#setFrameRate} (Android 11+),
+   * as the video plays it: 0 for none (none told yet, or cleared). Android doesn't say whether the
+   * display then switched: compare with the display's refresh rate. Any thread.
+   */
+  public float getSurfaceFrameRate() {
+    return surfaceFrameRate;
+  }
+
+  /**
+   * MOD: {@link VideoFrameRateHint#CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS} or {@link
+   * VideoFrameRateHint#CHANGE_FRAME_RATE_ALWAYS}, of {@link #getSurfaceFrameRate()}. Not passed to
+   * Android before Android 12. Any thread.
+   */
+  public int getSurfaceFrameRateStrategy() {
+    return surfaceFrameRateStrategy;
+  }
+
+  /**
+   * MOD: Android refused the last {@link Surface#setFrameRate} call, or the surface was released.
+   * Any thread.
+   */
+  public boolean isSurfaceFrameRateFailed() {
+    return surfaceFrameRateFailed;
+  }
+
+  /**
+   * The video's frame rate: the highest of the formats of its stream, so an adaptive switch to one
+   * of a lower rate (e.g. 30 fps 480p of a 60 fps video) isn't another switch. That of the input
+   * format if none tells. {@link Format#NO_VALUE} if not known.
+   */
+  private float getVideoFrameRate() {
+    float frameRate = Format.NO_VALUE;
+    Format[] streamFormats = getStreamFormats();
+    if (streamFormats != null) {
+      for (Format format : streamFormats) {
+        if (format != null && format.frameRate > frameRate) {
+          frameRate = format.frameRate;
+        }
+      }
+    }
+    return frameRate > 0 ? frameRate : inputFormatFrameRate;
+  }
+
+  @TargetApi(30)
+  private static boolean setSurfaceFrameRateV30(Surface surface, float frameRate) {
+    try {
+      surface.setFrameRate(frameRate, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE);
+      return true;
+    } catch (RuntimeException e) { // released (IllegalStateException), or refused
+      Log.e(TAG, "Failed to call Surface.setFrameRate", e);
+      return false;
+    }
+  }
+
+  @TargetApi(31)
+  private static boolean setSurfaceFrameRateV31(Surface surface, float frameRate, int strategy) {
+    try {
+      surface.setFrameRate(frameRate, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE, strategy);
+      return true;
+    } catch (RuntimeException e) { // released (IllegalStateException), or refused
+      Log.e(TAG, "Failed to call Surface.setFrameRate", e);
+      return false;
+    }
   }
 
   /**

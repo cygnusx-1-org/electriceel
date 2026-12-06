@@ -2,7 +2,6 @@ package com.liskovsoft.smartyoutubetv2.common.autoframerate;
 
 import android.app.Activity;
 import android.content.Context;
-import android.util.Pair;
 import com.liskovsoft.sharedutils.mylogger.Log;
 import com.liskovsoft.smartyoutubetv2.common.autoframerate.internal.DisplayHolder.Mode;
 import com.liskovsoft.smartyoutubetv2.common.autoframerate.internal.DisplaySyncHelper;
@@ -15,17 +14,25 @@ import java.util.HashMap;
 public class AutoFrameRateHelper {
     private static final String TAG = AutoFrameRateHelper.class.getSimpleName();
     private static AutoFrameRateHelper sInstance;
-    private static final long THROTTLE_INTERVAL_MS = 5_000;
     private final DisplaySyncHelper mSyncHelper;
-    private long mPrevCall;
-    private HashMap<Float, Float> mFrameRateMapping;
+    /**
+     * The fps correction's: the exact NTSC rates (e.g. 24000/1001), not 23.97. The debug overlay checks the display's 23.976 Hz against
+     * it (see AfrStatus#describeMatch), and 23.97 on 23.976 Hz was a frame repeated each 167 s. The mode picked is the same (see
+     * DisplaySyncHelper#toRateKey).
+     */
+    private static final HashMap<Float, Float> FRAME_RATE_MAPPING = new HashMap<>();
+
+    static {
+        FRAME_RATE_MAPPING.put(24f, 24_000f / 1_001f);
+        FRAME_RATE_MAPPING.put(30f, 30_000f / 1_001f);
+        FRAME_RATE_MAPPING.put(60f, 60_000f / 1_001f);
+    }
+
     private boolean mIsFpsCorrectionEnabled;
     private AutoFrameRateListener mListener;
 
     private AutoFrameRateHelper(Context context) {
         mSyncHelper = new DisplaySyncHelper(context);
-
-        initFrameRateMapping();
     }
 
     public static AutoFrameRateHelper instance(Context context) {
@@ -48,8 +55,24 @@ public class AutoFrameRateHelper {
      * Whether apply would switch the display mode for the video
      */
     public boolean isModeSwitchNeeded(FormatItem format) {
-        return format != null && isSupported() && System.currentTimeMillis() - mPrevCall >= THROTTLE_INTERVAL_MS
-                && mSyncHelper.isModeSwitchNeeded(format.getWidth(), correctFrameRate(format.getFrameRate()));
+        return format != null && isSupported() && mSyncHelper.isModeSwitchNeeded(format.getWidth(), correctFrameRate(format.getFrameRate()));
+    }
+
+    /**
+     * The refresh rate the display is to have for the video: of the mode apply would ask for, or the one it's in if none. 0 if not known.
+     */
+    public float getTargetRefreshRate(FormatItem format) {
+        if (format == null || !isSupported()) {
+            return 0;
+        }
+
+        Mode mode = mSyncHelper.getTargetMode(format.getWidth(), correctFrameRate(format.getFrameRate()));
+
+        if (mode == null) {
+            mode = mSyncHelper.getCurrentMode();
+        }
+
+        return mode != null ? mode.getRefreshRate() : 0;
     }
 
     public boolean isSupported() {
@@ -95,20 +118,13 @@ public class AutoFrameRateHelper {
         mSyncHelper.saveOriginalState();
     }
 
-    private void initFrameRateMapping() {
-        mFrameRateMapping = new HashMap<>();
-        mFrameRateMapping.put(24f, 23.97f);
-        mFrameRateMapping.put(30f, 29.97f);
-        mFrameRateMapping.put(60f, 59.94f);
-    }
-
     public void apply(Activity activity, FormatItem format, boolean force) {
         setContext(activity);
 
         if (activity == null) {
             Log.e(TAG, "Activity in null. exiting...");
             if (mListener != null) {
-                mListener.onModeCancel();
+                mListener.onModeCancel("no window");
             }
             return;
         }
@@ -116,7 +132,7 @@ public class AutoFrameRateHelper {
         if (format == null) {
             Log.e(TAG, "Can't apply mode change: format is null");
             if (mListener != null) {
-                mListener.onModeCancel();
+                mListener.onModeCancel("video format not known");
             }
             return;
         }
@@ -124,25 +140,16 @@ public class AutoFrameRateHelper {
         if (!isSupported()) {
             Log.e(TAG, "Autoframerate not supported. Exiting...");
             if (mListener != null) {
-                mListener.onModeCancel();
+                mListener.onModeCancel("display modes not supported");
             }
             return;
         }
 
-        if (System.currentTimeMillis() - mPrevCall < THROTTLE_INTERVAL_MS) {
-            Log.e(TAG, "Throttling afr calls...");
-            if (mListener != null) {
-                mListener.onModeCancel();
-            }
-            return;
-        } else {
-            mPrevCall = System.currentTimeMillis();
-        }
-
+        // FIX: calls were dropped for 5 s after one: a video started within 5 s of the last one's switch (e.g. the next in a playlist)
+        // was played in the mode of the last. A call for the mode being switched to already isn't another switch (see
+        // DisplaySyncHelper#syncDisplayMode), and one for another mode switches to it instead (see UhdHelper#setPreferredDisplayModeId).
         int width = format.getWidth();
         float frameRate = correctFrameRate(format.getFrameRate());
-
-        Pair<Integer, Float> currentFormat = new Pair<>(width, frameRate);
 
         Log.d(TAG, String.format("Applying mode change... Video fps: %s, width: %s, height: %s", frameRate, width, format.getHeight()));
 
@@ -203,8 +210,8 @@ public class AutoFrameRateHelper {
 
         Log.d(TAG, "Released the display mode of %s", activity.getClass().getSimpleName());
 
-        // The mode of the video that comes next isn't one switch too many
-        mPrevCall = 0;
+        // The mode of the video that comes next is asked for again, even if it was being switched to
+        mSyncHelper.cancelPendingSwitch();
 
         return true;
     }
@@ -234,12 +241,20 @@ public class AutoFrameRateHelper {
         mSyncHelper.resetStats();
     }
 
-    private float correctFrameRate(float frameRate) {
-        if (mIsFpsCorrectionEnabled && mFrameRateMapping.containsKey(frameRate)) {
-            return mFrameRateMapping.get(frameRate);
+    /**
+     * The frame rate the AFR takes the video to play at: the format's, corrected if the user turned the fps correction on (see
+     * PlayerData#isAfrFpsCorrectionEnabled), e.g. 30 to 29.97. Without an instance: the debug overlay asks it of the legacy AFR too.
+     */
+    public static float getCorrectedFrameRate(float frameRate, boolean isFpsCorrectionEnabled) {
+        if (isFpsCorrectionEnabled && FRAME_RATE_MAPPING.containsKey(frameRate)) {
+            return FRAME_RATE_MAPPING.get(frameRate);
         }
 
         return frameRate;
+    }
+
+    private float correctFrameRate(float frameRate) {
+        return getCorrectedFrameRate(frameRate, mIsFpsCorrectionEnabled);
     }
 
     ///**
