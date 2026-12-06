@@ -68,6 +68,7 @@ public class MotherActivity extends FragmentActivity {
     private boolean mIsFullscreenModeEnabled;
     private boolean mIsBackPressed;
     private int mColorSchemeId;
+    private String mCustomThemeCode;
     private int mSkinId;
     private int mLookId;
     private Locale mLocale;
@@ -109,7 +110,10 @@ public class MotherActivity extends FragmentActivity {
         mSkinId = Skins.getAppliedSkinId();
         mLookId = Skins.getAppliedLookId();
         initTheme();
-        mColorSchemeId = MainUIData.instance(this).getColorScheme().id;
+        MainUIData mainUiData = MainUIData.instance(this);
+        mColorSchemeId = mainUiData.getColorScheme().id;
+        mCustomThemeCode = mColorSchemeId == com.liskovsoft.smartyoutubetv2.common.prefs.CustomTheme.CUSTOM_SCHEME_ID
+                ? mainUiData.getCustomTheme().encode() : null;
 
         // Search Fullscreen routine inside onPause() method
         if (!mIsFullscreenModeEnabled) {
@@ -392,14 +396,19 @@ public class MotherActivity extends FragmentActivity {
      */
     private void showNewThemeBackground() {
         // The new theme on this instance too (it's recreated next), for its window background
+        Drawable oldBackground = getWindow().getDecorView().getBackground();
         initTheme();
 
-        TypedArray window = obtainStyledAttributes(new int[] {android.R.attr.windowBackground});
-        Drawable background = window.getDrawable(0);
-        window.recycle();
+        // The modern screens set the window's background themselves (e.g. the gradient of a gradient color scheme, see
+        // ModernColorScheme.apply): kept. The others: the one of the new theme.
+        if (getWindow().getDecorView().getBackground() == oldBackground) {
+            TypedArray window = obtainStyledAttributes(new int[] {android.R.attr.windowBackground});
+            Drawable background = window.getDrawable(0);
+            window.recycle();
 
-        if (background != null) {
-            getWindow().setBackgroundDrawable(background);
+            if (background != null) {
+                getWindow().setBackgroundDrawable(background);
+            }
         }
 
         View content = findViewById(android.R.id.content);
@@ -502,7 +511,11 @@ public class MotherActivity extends FragmentActivity {
     private boolean isThemeOrLocaleStale() {
         // The look, not the skin: skins that look the same (the activities that differ are replaced, see Skins.replace)
         boolean isSkinChanged = Skins.getAppliedLookId() != mLookId;
-        boolean isColorSchemeChanged = MainUIData.instance(this).getColorScheme().id != mColorSchemeId;
+        MainUIData mainUiData = MainUIData.instance(this);
+        int schemeId = mainUiData.getColorScheme().id;
+        boolean isColorSchemeChanged = schemeId != mColorSchemeId
+                || (schemeId == com.liskovsoft.smartyoutubetv2.common.prefs.CustomTheme.CUSTOM_SCHEME_ID
+                && !mainUiData.getCustomTheme().encode().equals(mCustomThemeCode));
         boolean isLocaleChanged = mLocale != null && !mLocale.equals(getLocale(this));
 
         return isSkinChanged || isColorSchemeChanged || isLocaleChanged;
