@@ -122,6 +122,22 @@ public class YouTubeWebvttStylesTest {
         assertEquals("that", automatic.subSequence(automatic.getSpanStart(words[1]), automatic.getSpanEnd(words[1])).toString().trim());
     }
 
+    @Test
+    public void stackedCopies_areKeptOnce() throws Exception {
+        // Styled captions (srv3/ytt, e.g. karaoke lyrics in UyZ2OXwtpI0) have two identical copies of every cue, one per edge effect
+        String atTop = "00:00:01.000 --> 00:00:02.000 position:63% line:0%\n<c.yellow>Mou </c><c.cyan>suteyou ka</c>\n\n";
+        String atBottom = "00:00:01.000 --> 00:00:02.000\nShould I throw it away\n\n";
+        String otherColor = "00:00:01.000 --> 00:00:02.000 position:63% line:0%\n<c.green>Mou </c><c.cyan>suteyou ka</c>\n\n";
+
+        List<WebvttCue> cues = decode(HEADER + atTop + atTop + atBottom + atBottom + otherColor);
+
+        assertEquals(3, cues.size());
+        assertEquals(0xFFFFFF00, colorOf(cues.get(0), "Mou "));
+        assertEquals("Should I throw it away", cues.get(1).text.toString());
+        // Same text in another color isn't a copy
+        assertEquals(0xFF00FF00, colorOf(cues.get(2), "Mou "));
+    }
+
     private static List<WebvttCue> decode(String webvtt) throws Exception {
         byte[] bytes = Util.getUtf8Bytes(webvtt);
         WebvttSubtitle subtitle = new WebvttDecoder().decode(bytes, bytes.length, false);
